@@ -1,112 +1,234 @@
-﻿import { ArrowDown, ArrowUpRight, MapPin, Mountain } from 'lucide-react'
-import { motion, useMotionValue, useReducedMotion, useSpring, useTransform } from 'framer-motion'
-import { useState } from 'react'
-import type { PointerEvent } from 'react'
-import { profile, routes } from '../data/portfolio'
-import type { Route } from '../data/portfolio'
+﻿import { ArrowRight, ArrowUpRight } from 'lucide-react'
+import { animate, motion, useMotionValue, useReducedMotion, useSpring, useTransform } from 'framer-motion'
+import { lazy, Suspense, useRef, useState } from 'react'
+import type { CSSProperties, PointerEvent } from 'react'
+import { routes } from '../data/portfolio'
+import type { Destination, Route } from '../data/portfolio'
+import DestinationDialog from './DestinationDialog'
 
-const asset = (file: string) => import.meta.env.BASE_URL + 'climbing/' + file
+const loadChalk = () => import('./ChalkBurst').catch(() => ({ default: () => null }))
+const ChalkBurst = lazy(loadChalk)
+const asset = (file: string) => import.meta.env.BASE_URL + 'gym/' + file
+const routeLeft = (x: number) => (x - 350) / 6.5
 
-function RouteHold({ route, onEnter, onLeave }: { route: Route; onEnter: () => void; onLeave: () => void }) {
+const chalkSpecks = [[-41, -18], [-24, -38], [-10, 35], [8, -47], [33, -33], [45, 1], [32, 33], [-39, 20]] as const
+
+interface HoldProps {
+  route: Route
+  moving: boolean
+  disabled: boolean
+  onSelect: (route: Route, control: HTMLButtonElement) => void
+  onPreview: (id: Route['id'] | null) => void
+}
+
+function Hold({ route, moving, disabled, onSelect, onPreview }: HoldProps) {
+  const [chalk, setChalk] = useState(false)
+  const prepared = useRef(false)
+  const reduced = useReducedMotion()
+
+  function preview() {
+    if (disabled) return
+    onPreview(route.id)
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && !prepared.current) {
+      prepared.current = true
+      void loadChalk()
+    }
+  }
+
   return (
-    <a
-      className="route-hold"
-      href={`#${route.id}`}
-      style={{ left: `${route.x}%`, top: `${route.y}%` }}
-      onPointerEnter={onEnter}
-      onPointerLeave={onLeave}
-      onFocus={onEnter}
-      onBlur={onLeave}
-    >
-      <img
-        className="route-hold__rock"
-        src={asset(`${route.color}-hold.webp`)}
-        alt=""
-        draggable="false"
-        style={{ rotate: `${route.tilt}deg` }}
-      />
-      <span className="route-hold__label" style={{ borderColor: route.ink }}>
-        <span className="route-hold__number" aria-hidden="true" style={{ color: route.ink }}>{route.number}</span>
-        {route.title}
-        <ArrowUpRight aria-hidden="true" size={14} strokeWidth={2} />
-      </span>
-    </a>
+    <div className={`hold-position hold-position--${route.id}`}
+      style={{ left: `${routeLeft(route.x)}%`, top: `${route.y / 10}%`, '--route': route.ink } as CSSProperties}>
+      {moving && !reduced && (
+        <span className="chalk-pop" aria-hidden="true">
+          {chalkSpecks.map(([x, y]) => <i key={x} style={{ '--dx': `${x}px`, '--dy': `${y}px` } as CSSProperties} />)}
+          {chalk && <Suspense fallback={null}><ChalkBurst /></Suspense>}
+        </span>
+      )}
+      <button type="button" className="hold" aria-label={route.title} aria-haspopup="dialog" aria-describedby={`preview-${route.id}`}
+        aria-disabled={disabled}
+        onPointerEnter={preview} onPointerLeave={() => onPreview(null)}
+        onFocus={preview} onBlur={() => onPreview(null)}
+        onClick={event => {
+          if (disabled) return
+          setChalk(!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+          onSelect(route, event.currentTarget)
+        }}>
+        <img className="hold__rock" src={asset(`${route.color}-hold.webp`)} alt="" draggable={false}
+          style={{ '--angle': `${route.tilt}deg` } as CSSProperties} />
+        <span className="hold__rays" aria-hidden="true"><i /><i /><i /></span>
+        <span className="hold__label" aria-hidden="true">{route.label.map(line => <span key={line}>{line}</span>)}</span>
+        <span className="hold__preview" id={`preview-${route.id}`}>{route.preview}</span>
+      </button>
+    </div>
   )
 }
 
 export default function ClimbingWall() {
-  const [hoveredRoute, setHoveredRoute] = useState<Route['id'] | null>(null)
+  const [destination, setDestination] = useState<Destination | null>(null)
+  const [preview, setPreview] = useState<Route['id'] | null>(null)
+  const [travel, setTravel] = useState<Route['id'] | null>(null)
+  const [returning, setReturning] = useState(false)
+  const stage = useRef<HTMLElement>(null)
+  const routeLayer = useRef<HTMLDivElement>(null)
+  const pathRefs = useRef<Partial<Record<Route['id'], SVGPathElement>>>({})
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  const busy = useRef(false)
   const reduced = useReducedMotion()
-  const mouseX = useMotionValue(0)
-  const mouseY = useMotionValue(0)
-  const springX = useSpring(mouseX, { stiffness: 100, damping: 26 })
-  const springY = useSpring(mouseY, { stiffness: 100, damping: 26 })
-  const wallX = useTransform(springX, [-1, 1], [8, -8])
-  const wallY = useTransform(springY, [-1, 1], [6, -6])
-  const routeX = useTransform(springX, [-1, 1], [-3, 3])
-  const routeY = useTransform(springY, [-1, 1], [-2, 2])
 
-  function moveLight(event: PointerEvent<HTMLElement>) {
-    if (reduced || event.pointerType !== 'mouse') return
+  const x = useMotionValue(0)
+  const y = useMotionValue(0)
+  const scale = useMotionValue(1)
+  const progress = useMotionValue(0)
+  const traceOffset = useTransform(progress, [0, 1], [-1, 0])
+  const pointerX = useSpring(0, { stiffness: 95, damping: 24 })
+  const pointerY = useSpring(0, { stiffness: 95, damping: 24 })
+  const lightX = useTransform(pointerX, [-9, 9], ['39%', '69%'])
+  const lightY = useTransform(pointerY, [-7, 7], ['21%', '68%'])
+  const lighting = useTransform(() => `radial-gradient(ellipse at ${lightX.get()} ${lightY.get()}, #ffe1b83b, transparent 55%)`)
+
+  function moveCamera(event: PointerEvent<HTMLElement>) {
+    if (busy.current || reduced || (event.pointerType === 'touch' && event.buttons === 0)) return
     const rect = event.currentTarget.getBoundingClientRect()
-    mouseX.set(((event.clientX - rect.left) / rect.width) * 2 - 1)
-    mouseY.set(((event.clientY - rect.top) / rect.height) * 2 - 1)
+    pointerX.set(((event.clientX - rect.left) / rect.width - 0.5) * 18)
+    pointerY.set(((event.clientY - rect.top) / rect.height - 0.5) * 14)
   }
 
-  function resetLight() {
-    mouseX.set(0)
-    mouseY.set(0)
+  function resetPointer() {
+    pointerX.set(0)
+    pointerY.set(0)
   }
+
+  function openPanel(id: Destination, control: HTMLButtonElement) {
+    if (busy.current) return
+    busy.current = true
+    trigger.current = control
+    setPreview(null)
+    setDestination(id)
+    resetPointer()
+  }
+
+  async function climb(route: Route, control: HTMLButtonElement) {
+    const path = pathRefs.current[route.id]
+    const wall = stage.current
+    const layer = routeLayer.current
+    if (busy.current) return
+    if (!path || !wall || !layer || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      openPanel(route.id, control)
+      return
+    }
+
+    busy.current = true
+    trigger.current = control
+    setTravel(route.id)
+    setPreview(null)
+    resetPointer()
+    const length = path.getTotalLength()
+    const width = wall.clientWidth
+    const height = wall.clientHeight
+
+    await animate(0, 1, {
+      duration: 1.12,
+      ease: [0.4, 0, 0.3, 1],
+      onUpdate: position => {
+        const p = path.getPointAtLength(length * (1 - position))
+        const zoom = 1 + Math.sin(position * 1.4) * 0.37
+        const focusX = layer.offsetLeft + routeLeft(p.x) * layer.clientWidth / 100
+        const focusY = layer.offsetTop + p.y * layer.clientHeight / 1000
+        const limitX = (zoom - 1) * width * 0.49
+        const limitY = (zoom - 1) * height * 0.49
+        const targetX = (width * 0.52 - focusX) * zoom
+        const targetY = (height * 0.42 - focusY) * zoom
+        x.set(Math.min(limitX, Math.max(-limitX, targetX)))
+        y.set(Math.min(limitY, Math.max(-limitY, targetY)))
+        scale.set(zoom)
+        progress.set(position)
+      },
+    })
+    setDestination(route.id)
+    setTravel(null)
+  }
+
+  async function returnToWall() {
+    setDestination(null)
+    setReturning(true)
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && scale.get() !== 1) {
+      const options = { duration: 0.48, ease: [0.22, 0.68, 0.28, 1] as const }
+      await Promise.all([animate(x, 0, options), animate(y, 0, options), animate(scale, 1, options)])
+    }
+    x.set(0)
+    y.set(0)
+    scale.set(1)
+    progress.set(0)
+    busy.current = false
+    setReturning(false)
+    trigger.current?.focus({ preventScroll: true })
+    trigger.current = null
+  }
+
+  const disabled = !!destination || !!travel || returning
 
   return (
-    <section className="wall" id="top" aria-labelledby="home-title" onPointerMove={moveLight} onPointerLeave={resetLight}>
-      <motion.div className="wall__surface" aria-hidden="true" style={reduced ? undefined : { x: wallX, y: wallY }}>
-        <picture>
-          <source media="(max-width: 650px)" srcSet={asset('sandstone-mobile.webp')} />
-          <img src={asset('sandstone-wall.webp')} alt="" fetchPriority="high" draggable="false" />
-        </picture>
+    <section ref={stage} className={`gym${travel ? ' gym--climbing' : ''}`} aria-labelledby="home-title"
+      onPointerMove={moveCamera} onPointerLeave={resetPointer} onPointerUp={resetPointer} onPointerCancel={resetPointer}>
+      <motion.div className="gym-camera" style={{ x, y, scale }}>
+        <div className="gym-scene">
+          <motion.div className="gym-plate" style={{ x: pointerX, y: pointerY }} aria-hidden="true">
+            <picture>
+              <source media="(max-width: 620px)" srcSet={asset('lavender-gym-mobile.webp')} />
+              <img src={asset('lavender-gym.webp')} alt="" fetchPriority="high" draggable={false} />
+            </picture>
+          </motion.div>
+          <motion.div className="gym-light" style={{ background: lighting }} aria-hidden="true" />
+
+          <header className="gym-contact">
+            <button type="button" onClick={event => openPanel('contact', event.currentTarget)}
+              aria-haspopup="dialog" aria-disabled={disabled}>Contact <ArrowRight size={22} aria-hidden="true" /></button>
+          </header>
+          <div className="gym-intro">
+            <h1 id="home-title">
+              Yogesh<br /><span>Sikhwal</span>
+              <i className="intro-rays" aria-hidden="true"><b /><b /><b /></i>
+              <i className="intro-underline" aria-hidden="true" />
+            </h1>
+            <p className="intro-education">Student at IIT Jodhpur.</p>
+            <p className="intro-description">Curious about technology, business, and everything in between.</p>
+            <button type="button" className="about-link" onClick={event => openPanel('about', event.currentTarget)}
+              aria-haspopup="dialog" aria-disabled={disabled}>About me <ArrowUpRight size={15} aria-hidden="true" /></button>
+          </div>
+
+          <div ref={routeLayer} className="gym-routes">
+            <svg viewBox="350 0 650 1000" preserveAspectRatio="none" className="gym-routes__paths" aria-hidden="true">
+              {routes.map(route => (
+                <g key={route.id}>
+                  <path ref={element => { if (element) pathRefs.current[route.id] = element }}
+                    d={route.path} stroke={route.ink}
+                    className={`route-dashes${preview === route.id || travel === route.id ? ' route-dashes--active' : ''}`} />
+                  {travel === route.id && (
+                    <motion.path className="route-trace" d={route.path} stroke={route.ink} pathLength={1}
+                      style={{ strokeDashoffset: traceOffset }} />
+                  )}
+                </g>
+              ))}
+            </svg>
+            {routes.flatMap(route => route.grips.map(([gripX, gripY, angle]) => (
+              <img className="gym-grip" key={`${route.color}-${gripY}`}
+                src={asset(`${route.color}-grip.webp`)} alt="" draggable={false}
+                style={{ left: `${routeLeft(gripX)}%`, top: `${gripY / 10}%`, rotate: `${angle}deg` }} />
+            )))}
+            <img className="gym-grip gym-grip--extra" src={asset('yellow-grip.webp')} alt="" style={{ left: '42%', top: '12%', rotate: '-25deg' }} />
+            <img className="gym-grip gym-grip--extra" src={asset('teal-grip.webp')} alt="" style={{ left: '89%', top: '20%', rotate: '-34deg' }} />
+            <img className="gym-grip gym-grip--extra" src={asset('teal-grip.webp')} alt="" style={{ left: '32%', top: '45%' }} />
+            <img className="gym-grip gym-grip--extra" src={asset('yellow-grip.webp')} alt="" style={{ left: '21%', top: '71%', rotate: '23deg' }} />
+            <img className="gym-grip gym-grip--extra" src={asset('teal-grip.webp')} alt="" style={{ left: '72%', top: '69%', rotate: '-25deg' }} />
+            <nav aria-label="Climbing routes">
+              {routes.map(route => <Hold key={route.id} route={route} moving={travel === route.id} disabled={disabled}
+                onSelect={(selected, control) => { void climb(selected, control) }} onPreview={setPreview} />)}
+            </nav>
+          </div>
+        </div>
       </motion.div>
-      <header className="wall-header">
-        <a className="wall-brand" href="#top" aria-label="Yogesh Sikhwal, home">
-          <span className="wall-brand__mark"><Mountain size={20} strokeWidth={1.8} aria-hidden="true" /></span>
-          <span>Yogesh Sikhwal</span>
-        </a>
-        <a className="contact-link" href="#contact">Contact <ArrowUpRight size={17} aria-hidden="true" /></a>
-      </header>
-
-      <div className="wall__intro">
-        <div className="wall__location"><MapPin size={15} aria-hidden="true" /> {profile.location}</div>
-        <h1 id="home-title">Yogesh <em>Sikhwal</em></h1>
-        <span className="wall__underline" aria-hidden="true" />
-        <p className="wall__education">{profile.education}</p>
-        <p className="wall__description">Curious about how things work and what I can build with them.</p>
-      </div>
-
-      <motion.nav
-        className="wall-routes"
-        aria-label="Portfolio climbing routes"
-        style={reduced ? undefined : { x: routeX, y: routeY }}
-      >
-        <p className="wall-routes__caption"><span aria-hidden="true" /> Pick a hold to explore</p>
-        <svg className="wall-routes__lines" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
-          {routes.map((route) => (
-            <path key={route.id} d={route.path} stroke={route.ink}
-              className={hoveredRoute === route.id ? 'route-line route-line--active' : 'route-line'} />
-          ))}
-        </svg>
-        {routes.flatMap((route) => route.grips.map(([x, y, rotate], index) => (
-          <img key={`${route.id}-${index}`} className="wall-routes__grip" src={asset(`${route.color}-grip.webp`)}
-            style={{ left: `${x}%`, top: `${y}%`, rotate: `${rotate}deg` }} alt="" draggable="false" />
-        )))}
-        {routes.map((route) => (
-          <RouteHold key={route.id} route={route} onEnter={() => setHoveredRoute(route.id)} onLeave={() => setHoveredRoute(null)} />
-        ))}
-      </motion.nav>
-
-      <div className="wall-footer">
-        <a href="#about"><ArrowDown size={15} aria-hidden="true" /> Start exploring</a>
-        <span className="wall-footer__routes">01 – 05 <span aria-hidden="true" /> Routes</span>
-      </div>
+      <span role="status" className="sr-only">{travel ? `Climbing to ${routes.find(route => route.id === travel)?.title}` : ''}</span>
+      {destination && <DestinationDialog destination={destination} onClose={() => { void returnToWall() }} />}
     </section>
   )
 }

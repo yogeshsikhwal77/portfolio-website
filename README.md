@@ -1,6 +1,6 @@
 ﻿# Yogesh Sikhwal
 
-A personal portfolio presented as a sandstone climbing wall. The climbing holds link to five sections on the page.
+An interactive portfolio set in a lavender bouldering gym. Select a hold to follow its route into the portfolio. Use **Back to Wall** or Escape to return.
 
 ## Local development
 
@@ -11,6 +11,6 @@ npm ci
 npm run dev
 ```
 
-Open the address printed by Vite. Run `npm run lint` to check lint and `npm run build` to type-check and build into `dist/`. Run `npm run preview` to preview that build locally.
+Open the URL printed by Vite. Run `npm run lint` for ESLint and `npm run build` for the type-checked production build. Preview the compiled site with `npm run preview`.
 
-The React frontend uses TypeScript, Vite, Tailwind CSS, Framer Motion, and Lucide React. Portfolio content lives in `src/data/`. Artwork is served from `public/climbing/`.
+The layered artwork is in `public/gym/`, and portfolio content is in `src/data/`. The chalk effect lazy-loads React Three Fiber and Drei. The route animations and destination controls work without WebGL.
